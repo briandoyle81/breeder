@@ -1,0 +1,39 @@
+# Trial only: breed to 2019, check on 2020-2023. The real setup is us-stocks.toml.
+# Every key is required; unknown keys are rejected.
+seed = 192751
+arm = "profit"                # profit | profit_no_mutation | random
+generations = 30
+islands = 4
+mutation_probability = 0.30
+migration_every = 10
+panel_seed = 1                # keep equal across runs you intend to compare
+market = "data/dev-2023"
+
+[panel]
+windows = 12
+min_sessions = 252
+max_sessions = 756
+first_date = 19990104         # 1998 is warm-up for the longest feature
+last_date = 20191231
+recent_windows = 6            # half the runs; the other six end before recent_from
+recent_from = 20120101
+
+[eligibility]
+max_drawdown = 0.50
+min_fills_per_year = 4.0
+min_active_share = 0.75
+
+[simulator]                   # money in micro-dollars, rates in basis points
+initial_cash = 100_000_000_000
+slippage_bp = 10
+commission_per_order = 0
+commission_per_share = 5_000
+participation_bp = 100
+max_weight_bp = 2_000
+max_gross_bp = 10_000
+max_positions = 20
+cash_reserve_bp = 100
+buy_ttl_sessions = 5
+drift_band_pct = 20
+dividend_lag_sessions = 15
+price_gap_bp = 200

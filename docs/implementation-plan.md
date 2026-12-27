@@ -79,7 +79,7 @@ This is before any multiple-testing correction. A real but modest edge will usua
 | D3 | Buy funding (E2) | **Decided:** cash on hand only | - |
 | D4a | History length | **Decided:** last 30 years (from about January 1997). **Split changed 2026-12-27, before any run on the full data:** develop on 1998-2023, test once on 2024-2026, then paper trade. This replaces the TDD §8.1 split (2000-2018, 2019-2022, 2023-2026), so there is one historical test instead of two. Reason: the market changed after 2018 and strategies should be bred on it | - |
 | D4c | Weight of recent years | **Decided:** 6 of the 12 runs fall in 2016-2023, 6 in the years before | - |
-| D4b | Data source and budget | Buy Sharadar Prices, full history, billed yearly ($299) | Phase 3 |
+| D4b | Data source and budget | Buy Sharadar Prices, full history: one month first ($39), then upgrade to yearly ($299 less credit for unused time) if results hold up | Phase 3 |
 | D5 | Universe size | Top ~1,000 by lagged dollar volume to start | Phase 3 |
 | D6 | Pass/fail thresholds and acceptable detectable effect (E3) | Set after a power analysis, before any finalist is seen | Phase 4 |
 | D7 | Broker and account type | Defer | Phase 5 |
@@ -189,6 +189,8 @@ Checked by web search on 2026-12-27. Mostly third-party pages, so confirm with e
 | Norgate | Delisted names and historical index membership; about $630-790 per year | Reported Windows-only, which would need a VM here; history depth by tier |
 | NautilusTrader | Nothing conclusive | Equity corporate actions, macOS ARM and Python support |
 | Alpaca open-auction orders | Reported 9:28 ET cutoff; paper fills may not use the auction price | Current paper behavior, dividends, settlement rules |
+
+**Sharadar license limits (terms §2, §4 and §10, read 2026-12-27).** Personal use only. A hosted AI service, which includes the coding agent, may see limited excerpts only: never a full table, a security's full history or a bulk file, and only if it does not train on them and deletes them within 30 days. So the agent runs the importer and reads its audit summary, and does not open the CSV files. Data must be deleted within 30 days of cancelling unless a year has been paid for; results and strategies can be kept.
 
 ### 5.1 Free data: measured coverage
 
