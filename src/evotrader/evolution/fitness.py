@@ -26,6 +26,18 @@ class PanelRules:
     last_date: int  # nothing after this date is ever simulated
     recent_windows: int  # how many of the runs start on or after recent_from; 0 for no split
     recent_from: int  # yyyymmdd; with a split, the other runs end before this date
+    check_every: int  # hold back every n-th calendar year from breeding; 0 for none
+    check_offset: int  # which one: 0 holds back the year of first_date and every n-th after it
+
+
+def check_years(rules: PanelRules, market: Market) -> tuple[Window, ...]:
+    """The held-back calendar years, as one run each. No breeding run touches them."""
+    if not rules.check_every:
+        return ()
+    first, last = rules.first_date // 10_000, rules.last_date // 10_000
+    years = range(first + rules.check_offset, last + 1, rules.check_every)
+    edges = [np.searchsorted(market.dates, (y * 10_000, (y + 1) * 10_000)) for y in years]
+    return tuple((int(a), int(b)) for a, b in edges)
 
 
 @dataclass(frozen=True)
@@ -63,6 +75,9 @@ def draw_panel(rules: PanelRules, market: Market, seed: int) -> tuple[Window, ..
         split = int(np.searchsorted(market.dates, rules.recent_from))
         older = rules.windows - rules.recent_windows
         eras = [(first, split, older), (split, stop, rules.recent_windows)]
+    if rules.check_every and not 0 <= rules.check_offset < rules.check_every >= 2:
+        raise ValueError("check_offset must be below check_every, which must be 0 or at least 2")
+    held_back = check_years(rules, market)
     if any(count and end - begin < rules.max_sessions for begin, end, count in eras):
         raise ValueError("the panel's date range is shorter than its longest run")
     rng = random.Random(seed)
@@ -70,11 +85,20 @@ def draw_panel(rules: PanelRules, market: Market, seed: int) -> tuple[Window, ..
     for begin, end, count in eras:
         for k in range(count):
             length = rng.randint(rules.min_sessions, rules.max_sessions)
-            room = end - begin - length
+            starts = np.arange(begin, end - length)
+            for a, b in held_back:
+                starts = starts[(starts + length <= a) | (starts >= b)]
+            if not len(starts):
+                raise ValueError("no run of this length fits between the held-back years")
             # One start per equal slice of the era, so no stretch is missed by chance.
-            start = begin + int(room * (k + rng.random()) / count)
+            start = int(starts[int(len(starts) * (k + rng.random()) / count)])
             panel.append((start, start + length))
     return tuple(panel)
+
+
+def panel_seed(seed: int, generation: int) -> int:
+    """Seed for one generation's runs. Searches that share `seed` face the same runs."""
+    return random.Random(f"panel {seed} {generation}").getrandbits(64)
 
 
 def evaluate(
@@ -114,8 +138,11 @@ def evaluate(
     )
 
 
-def equal_weight_growth(market: Market, panel: tuple[Window, ...]) -> float:
-    """Benchmark: annualized log growth of holding every eligible stock equally, with no costs."""
+def equal_weight_growth(market: Market, panel: tuple[Window, ...], tax_bp: int = 0) -> float:
+    """Benchmark: annualized log growth of holding every eligible stock equally, with no costs.
+
+    Like an index fund it takes no gains, so its whole profit is taxed at the long-term rate.
+    """
     total = 0.0
     for a, b in panel:
         growth = 0.0
@@ -128,5 +155,6 @@ def equal_weight_growth(market: Market, panel: tuple[Window, ...]) -> float:
             after = np.where(gone, market.delist_value[held], after)
             if len(before):
                 growth += np.log(np.mean((after + market.dividend[t, held]) * ratio / before))
+        growth = np.log1p(np.expm1(growth) * (1 - tax_bp / 10_000))
         total += growth / ((b - a - 1) / 252.0)
     return total / len(panel)

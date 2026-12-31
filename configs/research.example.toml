@@ -5,7 +5,10 @@ generations = 50
 islands = 4
 mutation_probability = 0.30
 migration_every = 20
+parents_survive = true
+redraw_panel = false          # true: new random runs every generation
 panel_seed = 1                # keep equal across runs you intend to compare
+options = false               # true: may also sell covered calls and cash-secured puts
 market = "data/synthetic-signal"
 
 [panel]
@@ -16,6 +19,8 @@ first_date = 19980301         # leaves a year of warm-up for the longest feature
 last_date = 20061231
 recent_windows = 0            # no split by era on synthetic data
 recent_from = 0
+check_every = 0               # n: hold back every n-th year from breeding; 0 for none
+check_offset = 0
 
 [eligibility]
 max_drawdown = 0.50
@@ -36,3 +41,8 @@ buy_ttl_sessions = 5
 drift_band_pct = 20
 dividend_lag_sessions = 15
 price_gap_bp = 200
+tax_short_bp = 0
+tax_long_bp = 0
+option_half_spread_bp = 500   # lost on each option trade, as a share of its price
+option_fee_per_contract = 650_000
+option_richness_bp = 10_000   # formula prices, set so that selling options earns nothing by itself

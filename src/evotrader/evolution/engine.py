@@ -24,24 +24,38 @@ from .breeding import (
     random_population,
     select_elites,
 )
-from .config import Experiment, digest
-from .fitness import FITNESS_VERSION, Eligibility, Evaluation, Window, draw_panel, evaluate
+from .config import POPULATION, Experiment, digest
+from .fitness import (
+    FITNESS_VERSION,
+    Eligibility,
+    Evaluation,
+    Window,
+    draw_panel,
+    evaluate,
+    panel_seed,
+)
 from .store import Store
 
 BEST_KEPT = 10
-Evaluator = Callable[[list[Genome]], Iterable[Evaluation]]
+Panel = tuple[Window, ...]
+Evaluator = Callable[[list[Genome], Panel], Iterable[Evaluation]]
 
 
-def create(store: Store, experiment: Experiment, market: Market, provenance: Any = None) -> str:
-    """Register an experiment and return its run id."""
-    panel = draw_panel(experiment.panel, market, experiment.panel_seed)
-    context = digest(
+def _context(experiment: Experiment, market: Market, panel: Panel) -> str:
+    """Everything a score depends on besides the genome."""
+    return digest(
         market.snapshot_id,
         panel,
         experiment.simulator.id,
         json.loads(experiment.to_json())["eligibility"],
         [ENGINE_VERSION, FITNESS_VERSION, GRAMMAR_VERSION],
     )
+
+
+def create(store: Store, experiment: Experiment, market: Market, provenance: Any = None) -> str:
+    """Register an experiment and return its run id."""
+    panel = draw_panel(experiment.panel, market, experiment.panel_seed)
+    context = _context(experiment, market, panel)
     run_id = digest(experiment.to_json(), context)
     try:
         store.add_experiment(run_id, experiment.to_json(), context, panel, provenance)
@@ -71,7 +85,8 @@ def _migrate(populations: list[list[Slot]], best: list[list[list[Any]]], store: 
                 arrivals.append((to, genome_id))
                 break
     for to, genome_id in arrivals:
-        populations[to][MIGRANT_SLOT] = Slot(store.genome(genome_id), "migrant")
+        # Counted from the end, because parents that died leave no slots at the front.
+        populations[to][MIGRANT_SLOT - POPULATION] = Slot(store.genome(genome_id), "migrant")
         notes[to] = genome_id
     return notes
 
@@ -80,6 +95,7 @@ def run(
     store: Store,
     run_id: str,
     evaluator: Evaluator,
+    market: Market,
     should_stop: Callable[[], bool] = lambda: False,
     report: Callable[[str], None] = lambda _: None,
 ) -> str:
@@ -88,12 +104,16 @@ def run(
     run_id = row["run_id"]
     x = Experiment.from_dict(row["config"])
     context = row["context"]
+    panel: Panel = tuple((a, b) for a, b in row["panel"])
     if row["status"] == "complete":
         return "complete"
     saved = store.checkpoint(run_id)
     if saved is None:
         first = 0
-        populations = [random_population(x.seed, i, 0) for i in range(x.islands)]
+        populations = [
+            random_population(x.seed, i, 0, size=x.population, options=x.options)
+            for i in range(x.islands)
+        ]
         best: list[list[list[Any]]] = [[] for _ in range(x.islands)]
     else:
         first = saved[0]
@@ -105,6 +125,9 @@ def run(
         if should_stop() or store.status(run_id) == "pausing":
             store.set_status(run_id, "paused")
             return "paused"
+        if x.redraw_panel:
+            panel = draw_panel(x.panel, market, panel_seed(x.panel_seed, gen))
+            context = _context(x, market, panel)
         results: dict[str, Evaluation] = {}
         fresh: dict[str, Genome] = {}
         for slot in (s for p in populations for s in p):
@@ -113,7 +136,7 @@ def run(
                 fresh[slot.genome.id] = slot.genome
             else:
                 results[slot.genome.id] = known
-        results |= zip(fresh, evaluator(list(fresh.values())), strict=True)
+        results |= zip(fresh, evaluator(list(fresh.values()), panel), strict=True)
 
         with store:
             store.add_genomes(fresh.values())
@@ -134,7 +157,7 @@ def run(
                     )
                 store.add_slots(rows)
                 scored = [(s.genome, results[s.genome.id]) for s in population]
-                elites, clones = select_elites(scored)
+                elites, clones = select_elites(scored, fill=not x.parents_survive)
                 scores = [e.score for _, e in scored if e.eligible]
                 all_stats.append(
                     {
@@ -150,16 +173,30 @@ def run(
                         "fresh": sum(1 for r in rows if not r[-1]),
                     }
                 )
-                merged = {b[2]: b for b in best[i]}
+                # Scores from different runs cannot be compared, so new runs restart the list.
+                merged = {} if x.redraw_panel else {b[2]: b for b in best[i]}
                 for g, e in sorted(scored, key=lambda p: (p[1].score, p[0].id)):
                     old = merged.get(e.fingerprint)
                     if e.eligible and (old is None or e.score > old[0]):
                         merged[e.fingerprint] = [e.score, g.id, e.fingerprint]
                 best[i] = sorted(merged.values(), key=lambda b: (-b[0], b[1]))[:BEST_KEPT]
                 if x.arm == "random":
-                    following.append(random_population(x.seed, i, gen + 1))
+                    following.append(
+                        random_population(x.seed, i, gen + 1, size=x.population, options=x.options)
+                    )
                 else:
-                    following.append(breed(elites, x.mutation, x.seed, i, gen + 1))
+                    offspring, five = breed(
+                        elites,
+                        x.mutation,
+                        x.seed,
+                        i,
+                        gen + 1,
+                        parents_survive=x.parents_survive,
+                        options=x.options,
+                    )
+                    following.append(offspring)
+                    if gen < x.generations - 1:  # newcomers that die are never scored
+                        store.add_genomes(five)
 
             last = gen == x.generations - 1
             due = x.migration_every and (gen + 1) % x.migration_every == 0
@@ -169,7 +206,12 @@ def run(
             for i, stats in enumerate(all_stats):
                 store.add_generation(run_id, gen, i, stats)
             populations = [] if last else following
-            state = {"populations": [[_pack(s) for s in p] for p in populations], "best": best}
+            state = {
+                "populations": [[_pack(s) for s in p] for p in populations],
+                "best": best,
+                "panel": panel,
+                "context": context,
+            }
             store.save_checkpoint(run_id, gen + 1, state)
         top = max((b[0][0] for b in best if b), default=float("nan"))
         report(f"generation {gen + 1}/{x.generations}: best {top:+.4f}, {len(fresh)} new")
@@ -178,24 +220,26 @@ def run(
 
 
 # Worker processes: each opens the same memory-mapped market.
-_job: tuple[Market, tuple[Window, ...], Any, Eligibility]
+_job: tuple[Market, Any, Eligibility]
 
 
-def _start_worker(path: str, panel: tuple[Window, ...], sim: Any, limits: Eligibility) -> None:
+def _start_worker(path: str, sim: Any, limits: Eligibility) -> None:
     global _job
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # the parent finishes the generation first
-    _job = (load_market(Path(path), verify=False), panel, sim, limits)
+    _job = (load_market(Path(path), verify=False), sim, limits)
 
 
-def _work(canonical: str) -> Evaluation:
-    return evaluate(Genome.from_json(canonical), *_job)
+def _work(task: tuple[str, Panel]) -> Evaluation:
+    market, sim, limits = _job
+    return evaluate(Genome.from_json(task[0]), market, task[1], sim, limits)
 
 
 def local_evaluator(market: Market, row: dict[str, Any]) -> Evaluator:
     """Evaluate in this process."""
     x = Experiment.from_dict(row["config"])
-    panel = tuple((a, b) for a, b in row["panel"])
-    return lambda genomes: [evaluate(g, market, panel, x.simulator, x.eligibility) for g in genomes]
+    return lambda genomes, panel: [
+        evaluate(g, market, panel, x.simulator, x.eligibility) for g in genomes
+    ]
 
 
 class PoolEvaluator(AbstractContextManager["PoolEvaluator"]):
@@ -203,12 +247,11 @@ class PoolEvaluator(AbstractContextManager["PoolEvaluator"]):
 
     def __init__(self, row: dict[str, Any], workers: int) -> None:
         x = Experiment.from_dict(row["config"])
-        panel = tuple((a, b) for a, b in row["panel"])
-        args = (x.market, panel, x.simulator, x.eligibility)
+        args = (x.market, x.simulator, x.eligibility)
         self._pool = mp.get_context("spawn").Pool(workers, _start_worker, args)
 
-    def __call__(self, genomes: list[Genome]) -> list[Evaluation]:
-        return self._pool.map(_work, [g.canonical for g in genomes], chunksize=2)
+    def __call__(self, genomes: list[Genome], panel: Panel) -> list[Evaluation]:
+        return self._pool.map(_work, [(g.canonical, panel) for g in genomes], chunksize=2)
 
     def __exit__(self, *_: object) -> None:
         self._pool.terminate()

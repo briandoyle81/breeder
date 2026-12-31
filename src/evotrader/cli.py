@@ -58,6 +58,14 @@ def cmd_ingest(args: argparse.Namespace) -> None:
     print(snapshot)
 
 
+def cmd_fundamentals(args: argparse.Namespace) -> None:
+    from .data.fundamentals import add_fundamentals
+
+    snapshot, audit = add_fundamentals(args.source, args.base, args.out)
+    print(json.dumps(audit, indent=2))
+    print(snapshot)
+
+
 def cmd_init(args: argparse.Namespace) -> None:
     changes = {k: v for k in ("arm", "seed") if (v := getattr(args, k)) is not None}
     experiment = Experiment.from_toml(args.config, **changes)
@@ -68,7 +76,9 @@ def cmd_init(args: argparse.Namespace) -> None:
 def cmd_run(args: argparse.Namespace) -> None:
     store = Store(args.db)
     row = store.experiment(args.id)
-    load_market(Path(row["config"]["market"]))  # verifies file hashes once, before workers start
+    market = load_market(
+        Path(row["config"]["market"])
+    )  # verifies file hashes once, before workers start
     stop = False
 
     def request_stop(*_: object) -> None:
@@ -78,7 +88,10 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     signal.signal(signal.SIGINT, request_stop)
     with PoolEvaluator(row, args.workers) as evaluator:
-        print(run(store, row["run_id"], evaluator, lambda: stop, lambda s: print(s, flush=True)))
+        status = run(
+            store, row["run_id"], evaluator, market, lambda: stop, lambda s: print(s, flush=True)
+        )
+        print(status)
 
 
 def cmd_pause(args: argparse.Namespace) -> None:
@@ -101,7 +114,9 @@ def cmd_compare(args: argparse.Namespace) -> None:
         ).fetchone()
         champion = store.champion(row["run_id"])
         market = load_market(Path(row["config"]["market"]), verify=False)
-        base = equal_weight_growth(market, row["panel"])
+        saved = store.checkpoint(row["run_id"])
+        panel = saved[1].get("panel", row["panel"]) if saved else row["panel"]
+        base = equal_weight_growth(market, panel, row["config"]["simulator"]["tax_long_bp"])
         best = _percent(champion[1].score) if champion else "none"
         print(f"{row['run_id'][:12]}  {row['config']['arm']:18} {row['config']['seed']:>6} "
               f"{row['status']:9} {slots:>6} {unique:>6} {best:>8} {_percent(base):>9}  "
@@ -116,9 +131,11 @@ def cmd_inspect(args: argparse.Namespace) -> None:
         return
     print(genome.id)
     for role in ROLES:
-        print(f"  {role:11}{show(genome.tree(role))}")
-    print(f"  rebalance every {genome.rebalance_period} sessions, hold at most "
+        print(f"  {role:18}{show(genome.tree(role))}")
+    print(f"  full re-pick every {genome.rebalance_period} sessions (0: never), hold at most "
           f"{genome.max_holdings}")  # fmt: skip
+    print(f"  fundamentals decide {genome.rank_weight}% of the pick, {genome.size_weight}% of the "
+          "size")  # fmt: skip
     born = store.db.execute(
         "SELECT run_id, generation, island, slot, origin, parents, mutation FROM slot "
         "WHERE genome_id=? ORDER BY run_id, generation, island LIMIT 1",
@@ -163,6 +180,12 @@ def main() -> None:
     p.add_argument("--min-price", type=float, default=3.0)
     p.add_argument("--failure-haircut", type=float, default=0.5)
     p.set_defaults(func=cmd_ingest)
+
+    p = data.add_parser("add-fundamentals", help="add company signals to a price snapshot")
+    p.add_argument("--source", type=Path, required=True, help="Sharadar's fundamentals.csv")
+    p.add_argument("--base", type=Path, required=True, help="snapshot made by ingest")
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=cmd_fundamentals)
 
     experiment = groups.add_parser("experiment").add_subparsers(required=True)
     p = experiment.add_parser("init")

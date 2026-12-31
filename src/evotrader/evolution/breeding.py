@@ -1,4 +1,7 @@
-"""The 4+1 method: four elites plus one random immigrant, every pair crossed, two children each."""
+"""The 4+1 method: four elites plus one random immigrant, every pair crossed, two children each.
+
+The five parents either join the next generation or die, leaving only their 20 children.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +10,11 @@ from collections import Counter
 from dataclasses import dataclass
 from itertools import combinations
 
-from ..genome.grammar import Genome, Tree, children
+from ..genome.grammar import ROLES, Genome, Tree, children
 from ..genome.operators import crossover, mutate, random_genome
-from .config import digest
+from .config import CHILDREN, POPULATION, digest
 from .fitness import Evaluation
 
-POPULATION = 25
 ELITES = 4
 MIGRANT_SLOT = 16  # last elite-by-elite child: slots are 4 elites, R, then children by pair
 MAX_ATTEMPTS = 20
@@ -32,12 +34,12 @@ def rng_for(*parts: object) -> random.Random:
     return random.Random(int(digest(*parts)[:16], 16))
 
 
-def random_population(*key: object) -> list[Slot]:
+def random_population(*key: object, size: int = POPULATION, options: bool = False) -> list[Slot]:
     slots: list[Slot] = []
     seen: set[str] = set()
     k = 0
-    while len(slots) < POPULATION:
-        genome = random_genome(rng_for(*key, "random", k))
+    while len(slots) < size:
+        genome = random_genome(rng_for(*key, "random", k), options)
         k += 1
         if genome.id not in seen:
             seen.add(genome.id)
@@ -45,8 +47,14 @@ def random_population(*key: object) -> list[Slot]:
     return slots
 
 
-def select_elites(scored: list[tuple[Genome, Evaluation]]) -> tuple[list[Genome], int]:
-    """The four most profitable eligible genomes that trade differently, and clones skipped."""
+def select_elites(
+    scored: list[tuple[Genome, Evaluation]], fill: bool = False
+) -> tuple[list[Genome], int]:
+    """The four most profitable eligible genomes that trade differently, and clones skipped.
+
+    With `fill`, a converged group that has fewer than four distinct strategies completes its
+    four with the best clones rather than leaving the places to random genomes.
+    """
     ranked = sorted(
         {g.id: (g, e) for g, e in scored if e.eligible}.values(),
         key=lambda pair: (-pair[1].score, pair[0].id),
@@ -62,16 +70,25 @@ def select_elites(scored: list[tuple[Genome, Evaluation]]) -> tuple[list[Genome]
             continue
         behaviors.add(result.fingerprint)
         chosen.append(genome)
+    if fill:
+        spare = [g for g, _ in ranked if g not in chosen]
+        chosen += spare[: ELITES - len(chosen)]
     return chosen, clones
 
 
-def breed(elites: list[Genome], mutation: float, *key: object) -> list[Slot]:
-    """Next population: 4 parents, 1 immigrant and 20 children, in a fixed slot order."""
+def breed(
+    elites: list[Genome],
+    mutation: float,
+    *key: object,
+    parents_survive: bool = True,
+    options: bool = False,
+) -> tuple[list[Slot], list[Genome]]:
+    """The next population in a fixed slot order, and the five parents it came from."""
     slots = [Slot(g, "elite") for g in elites]
     seen = {g.id for g in elites}
     k = 0
     while len(slots) < ELITES + 1:
-        genome = random_genome(rng_for(*key, "immigrant", k))
+        genome = random_genome(rng_for(*key, "immigrant", k), options)
         k += 1
         if genome.id not in seen:
             seen.add(genome.id)
@@ -86,7 +103,7 @@ def breed(elites: list[Genome], mutation: float, *key: object) -> list[Slot]:
             for child in crossover(parents[i], parents[j], rng):
                 how = ""
                 if rng.random() < mutation:
-                    child, how = mutate(child, rng)
+                    child, how = mutate(child, rng, options=options)
                 pair.append((child, how))
             ids = {c.id for c, _ in pair}
             if len(ids) == 2 and not ids & seen:
@@ -94,8 +111,8 @@ def breed(elites: list[Genome], mutation: float, *key: object) -> list[Slot]:
         for child, how in pair:  # after the last attempt duplicates are kept, and are visible
             seen.add(child.id)
             slots.append(Slot(child, "child", (parents[i].id, parents[j].id), how, attempt + 1))
-    assert len(slots) == POPULATION
-    return slots
+    assert len(slots) == ELITES + 1 + CHILDREN == POPULATION
+    return slots if parents_survive else slots[ELITES + 1 :], parents
 
 
 def _material(genome: Genome) -> Counter[str]:
@@ -106,7 +123,7 @@ def _material(genome: Genome) -> Counter[str]:
         for child in children(tree):
             visit(child)
 
-    for tree in (genome.entry, genome.exit, genome.rank, genome.allocation):
+    for tree in (genome.tree(role) for role in ROLES):
         visit(tree)
     return bag
 

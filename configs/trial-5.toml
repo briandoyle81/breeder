@@ -1,0 +1,49 @@
+# Trial 5 only: scripts/trial_periods.py sets the dates. The real setup is us-stocks.toml.
+# Every key is required; unknown keys are rejected.
+seed = 192751
+arm = "profit"                # profit | profit_no_mutation | random
+generations = 1000
+islands = 1                   # separate searches use different seeds instead
+mutation_probability = 0.30
+migration_every = 0
+parents_survive = false       # the best 4 + 1 random make 20 children, then die
+redraw_panel = true           # 10 new random years each generation, same for every genome
+panel_seed = 1                # keep equal across runs you intend to compare
+options = false               # true: may also sell covered calls and cash-secured puts
+market = "data/dev-2023-fundamentals-2"
+
+[panel]
+windows = 10
+min_sessions = 252
+max_sessions = 252
+first_date = 19990104         # 1998 is warm-up for the longest feature
+last_date = 20231231
+recent_windows = 5            # half the runs; the other five end before recent_from
+recent_from = 20160101
+check_every = 0               # n: hold back every n-th year from breeding; 0 for none
+check_offset = 0
+
+[eligibility]
+max_drawdown = 0.50
+min_fills_per_year = 4.0
+min_active_share = 0.75
+
+[simulator]                   # money in micro-dollars, rates in basis points
+initial_cash = 1_000_000_000_000  # $1,000,000 in whole shares stands in for $10,000 in fractional ones
+slippage_bp = 10
+commission_per_order = 0
+commission_per_share = 0
+participation_bp = 100
+max_weight_bp = 200           # so being fully invested takes at least 50 stocks
+max_gross_bp = 10_000
+max_positions = 1_000          # no extra limit: how many to hold is a gene
+cash_reserve_bp = 100
+buy_ttl_sessions = 5
+drift_band_pct = 20
+dividend_lag_sessions = 15
+price_gap_bp = 200
+tax_short_bp = 3_270          # 24% federal + 5.5% Maryland + 3.2% county (most counties)
+tax_long_bp = 2_370           # 15% federal + the same 8.7%: Maryland taxes all gains as income
+option_half_spread_bp = 500   # lost on each option trade, as a share of its price
+option_fee_per_contract = 650_000
+option_richness_bp = 10_000   # formula prices, set so that selling options earns nothing by itself

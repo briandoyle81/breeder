@@ -1,7 +1,7 @@
 """Does the search work? Each arm evolves on synthetic markets with known truth, then its champion
 trades later sessions the search never saw.
 
-    uv run python scripts/validate_search.py [seeds] [generations]
+    uv run python scripts/validate_search.py [seeds] [generations] [renew] [fundamental]
 """
 
 from __future__ import annotations
@@ -18,16 +18,25 @@ from evotrader.evolution.config import ARMS, Experiment
 from evotrader.evolution.engine import create, local_evaluator, run
 from evotrader.evolution.fitness import equal_weight_growth, evaluate
 from evotrader.evolution.store import Store
+from evotrader.genome import operators
 from evotrader.genome.grammar import Genome
 from evotrader.sim.synthetic import make_market
 
 CONFIG = Path(__file__).parents[1] / "configs/research.example.toml"
 SESSIONS = 3000
+RENEW = "renew" in sys.argv[3:]
+COMPANY = "fundamental" in sys.argv[3:]  # plant the pattern in a company signal instead
 UNSEEN = tuple((a, a + 280) for a in range(1850, 2700, 280))  # after the development period
+KIND = "fundamental_signal" if COMPANY else "signal"
 ALWAYS = ("gt", ("const", "U", 1.0), ("const", "U", 0.0))
 NEVER = ("lt", ("const", "U", 1.0), ("const", "U", 0.0))
 # A hand-written strategy that uses the planted pattern directly, as a yardstick.
-MOMENTUM = Genome(ALWAYS, NEVER, ("feat", "mom_120"), ("const", "U", 0.1), 21, 10)
+SHARE = ("const", "U", 0.1)
+RULES = Genome(
+    ALWAYS, NEVER, ("feat", "mom_120"), ("feat", "roa"), SHARE, SHARE, 21, 10,
+    100 if COMPANY else 0, 0,
+)  # fmt: skip
+operators.HOLDINGS = (3, 5, 10, 15, 20)  # type: ignore[attr-defined]  # these markets are small
 
 Row = tuple[float, str, int, float, float, float, float, float]
 
@@ -35,22 +44,31 @@ Row = tuple[float, str, int, float, float, float, float, float]
 def job(args: tuple[float, str, int, int]) -> Row:
     signal, arm, seed, generations = args
     began = time.perf_counter()
-    market = make_market(1000 + seed, SESSIONS, 80, signal=signal)
+    market = make_market(1000 + seed, SESSIONS, 80, **{KIND: signal})  # type: ignore[arg-type]
     x = Experiment.from_toml(CONFIG, arm=arm, seed=seed, generations=generations)
     x = replace(x, migration_every=8, panel=replace(x.panel, last_date=int(market.dates[1800])))
+    if (
+        RENEW
+    ):  # the setup in configs/us-stocks.toml: parents die, new one-year runs every generation
+        panel = replace(x.panel, windows=10, min_sessions=252, max_sessions=252)
+        x = replace(x, islands=1, migration_every=0, panel=panel)
+        # Random search has no generations to renew, so it keeps the best over one fixed set.
+        x = replace(x, parents_survive=False, redraw_panel=arm != "random")
     store = Store(":memory:")
     run_id = create(store, x, market)
     row = store.experiment(run_id)
-    run(store, run_id, local_evaluator(market, row))
+    run(store, run_id, local_evaluator(market, row), market)
     found = store.champion(run_id)
-    assert found is not None
+    saved = store.checkpoint(run_id)
+    assert found is not None and saved is not None
+    panel_used = tuple((a, b) for a, b in saved[1]["panel"])
     unseen = evaluate(store.genome(found[0]), market, UNSEEN, x.simulator, x.eligibility)
-    yard = evaluate(MOMENTUM, market, UNSEEN, x.simulator, x.eligibility)
+    yard = evaluate(RULES, market, UNSEEN, x.simulator, x.eligibility)
     return (
         signal,
         arm,
         seed,
-        found[1].score - equal_weight_growth(market, row["panel"]),
+        found[1].score - equal_weight_growth(market, panel_used),
         unseen.score - equal_weight_growth(market, UNSEEN),
         yard.score - equal_weight_growth(market, UNSEEN),
         found[1].score,

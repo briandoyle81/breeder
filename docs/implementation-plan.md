@@ -1,7 +1,7 @@
 # Implementation Plan: Evolutionary Trading Platform
 
 Companion to `evolutionary-trading-platform-TDD.md` (rev 1.0). Section numbers (§) refer to the TDD.
-Status: D1-D3, D4a and D4c decided by the owner on 2026-12-27; D4b and D5-D7 open. Where this plan and the TDD differ, this plan wins.
+Status: D1-D4 and D8 decided by 2026-12-27; D5-D7 open. Where this plan and the TDD differ, this plan wins.
 
 ## 0. Status (2026-12-27)
 
@@ -10,7 +10,7 @@ Status: D1-D3, D4a and D4c decided by the owner on 2026-12-27; D4b and D5-D7 ope
 | 0 Spike | Done. 0.04 s per candidate (12 two-year runs, 1,000 stocks); target was 1 s |
 | 1 Ledger and evaluator | Done. Fast and reference simulators agree exactly |
 | 2 Breeding engine | Done, with one open result below. Behavioral distance beyond exact clones is not built |
-| 3 Real data | Importer built and tested on Sharadar's free Dow sample. **Blocked on buying the data (D4b)** |
+| 3 Real data | Importer built and tested on Sharadar's free Dow sample. Full import done 2026-12-27: 35 million rows, 1998-2023; only 1 return that disagrees with the vendor is in a stock that could be bought. Trial 1 failed on later years (`trial-1.md`); trial 2 failed in all four test periods (`trial-2.md`); trial 3, holding 50 or 100 stocks, also failed in all four (`trial-3.md`), so price and volume signals alone are judged not enough. Company fundamentals added 2026-12-28 (41 signals, `data/dev-2023-fundamentals`); trial 4 met its rule, beating the benchmark in three of four periods, but by a margin that could be luck and without taxes (`trial-4.md`). Trial 5, after taxes, failed with two of four periods (`trial-5.md`), so 2024-2026 stays sealed. Trial 6 holds back years from breeding and has stricter pass rules, to make winning by luck less likely (`trial-6.md`); it failed on the held-back years, so its test years were not opened and breeding is not adjusted again on this data. Code and scripts of trials 1-3: `runs/code-trials-1-to-3.tgz` |
 | 4-6 | Not started |
 
 **Search test** (8 synthetic markets each, 24 generations, yearly log growth above the market):
@@ -78,8 +78,9 @@ This is before any multiple-testing correction. A real but modest edge will usua
 | D2 | Market scope | **Decided:** US stocks, daily bars, long-only for the first implementation | - |
 | D3 | Buy funding (E2) | **Decided:** cash on hand only | - |
 | D4a | History length | **Decided:** last 30 years (from about January 1997). **Split changed 2026-12-27, before any run on the full data:** develop on 1998-2023, test once on 2024-2026, then paper trade. This replaces the TDD §8.1 split (2000-2018, 2019-2022, 2023-2026), so there is one historical test instead of two. Reason: the market changed after 2018 and strategies should be bred on it | - |
-| D4c | Weight of recent years | **Decided:** 6 of the 12 runs fall in 2016-2023, 6 in the years before | - |
-| D4b | Data source and budget | Buy Sharadar Prices, full history: one month first ($39), then upgrade to yearly ($299 less credit for unused time) if results hold up | Phase 3 |
+| D4c | Weight of recent years | **Decided:** half of the runs fall in 2016-2023, half in the years before | - |
+| D8 | Breeding process | **Decided 2026-12-27:** 20 random genomes; 10 random one-year runs, redrawn every generation and the same for every genome in it; the best 4 plus 1 new random make 20 children; the parents die; 1,000 generations; rank by profit only. Convergence of the top four is expected. **Changed 2026-12-29 for trial 6**, after the owner asked for less luck: 20 runs, 300 generations, every third year held back from breeding, and the best four of three searches used together (`trial-6.md`) | - |
+| D4b | Data source and budget | **Done:** Sharadar Prices, full history. Upgrade to yearly ($299 less credit for unused time) if results hold up | - |
 | D5 | Universe size | Top ~1,000 by lagged dollar volume to start | Phase 3 |
 | D6 | Pass/fail thresholds and acceptable detectable effect (E3) | Set after a power analysis, before any finalist is seen | Phase 4 |
 | D7 | Broker and account type | Defer | Phase 5 |
@@ -92,16 +93,21 @@ Phases 0-2 need none of the open decisions.
 
 The owner decided on profit and varied runs. The details below are proposed defaults.
 
-- **Runs:** each candidate trades a panel of about 12 windows of real development data, with different start dates, lengths (1 to 3 years) and market conditions. On real data, 6 runs lie in 2016-2023 and 6 end before 2016 (D4c); scored runs start in January 1999, because 1998 is warm-up for one-year features. The settings are in `configs/us-stocks.toml`. Each run starts with the same cash and no positions.
-- **Same test for everyone:** the panel is drawn once from the run seed and fixed for that run, so scores stay comparable across candidates, generations and islands.
+- **How many stocks to hold is a gene, up to 1,000** (owner, 2026-12-28): 50, 75, 100, 150, 200, 300, 400, 500, 750 or 1,000. No stock is bought above 2% of the portfolio. Only whole shares are traded, so with $100,000 a 1,000-stock portfolio has about $100 per stock and cannot buy dearer ones; that costs about 0.014 a year compared with starting from $1,000,000.
+- **Fundamentals and technicals are weighed by genes** (owner, 2026-12-28): ranking and sizing each blend a technical and a fundamental formula, from 0 to 100% fundamental. The owner will start with $10,000, so research assumes a broker with fractional shares.
+- **Taxes are part of the profit being ranked** (owner, 2026-12-28): gains from stocks held up to a year at the short-term rate; longer gains, dividends and gains still open at the end of a run at the long-term rate; losses earn the same rate back. The benchmark pays the long-term rate on its whole profit. Rates are in `configs/us-stocks.toml` (taxable account, owner 2026-12-28): 32.7% short-term and 23.7% long-term, which is 24% or 15% federal plus 5.5% Maryland and 3.2% county (the most common rate; the owner's county is not known). The wash-sale rule is applied within a run: a loss moves into the cost of shares of the same stock bought within 30 days before or after. Commission is zero; the 0.10% price gap stays.
+- **Options are available as genes** (owner, 2026-12-28): covered calls and cash-secured puts, see `options.md`. Off for trial 5, because prices come from a formula until real option quotes are bought.
+- **Selling and buying are both decided daily** (owner, 2026-12-28): the sell rule runs every session, and empty places are filled every session. A full re-pick, which also sells what is no longer picked, stays a gene: every 1 to 63 sessions, or never. Before this, buying waited for the re-pick schedule, so runs could start with up to 63 sessions in cash.
+- **Runs:** each candidate trades 10 one-year runs of real development data with random start dates. 5 lie in 2016-2023 and 5 end before 2016 (D4c); scored runs start in January 1999, because 1998 is warm-up for one-year features. The settings are in `configs/us-stocks.toml`. Each run starts with the same cash and no positions.
+- **Same test for everyone:** every genome in a generation gets the same runs. New runs are drawn for each generation (D8), so a genome cannot profit from memorizing them. Scores from different generations are therefore not comparable.
 - **Score:** profit after all costs, as annualized log growth averaged over the windows. This rewards compounding and heavily penalizes near-wipeouts, so one lucky window counts for less than with a plain average.
 - **Eligibility before ranking:** valid ledger, minimum trading activity and a maximum drawdown cap. These are pass/fail and do not alter the profit score.
-- **Selection:** the four highest-scoring eligible candidates that behave differently from one another (E8).
+- **Selection:** the four highest-scoring eligible candidates that behave differently from one another (E8). If a converged group has fewer than four, the best clones fill the remaining places.
 - **Reported, not ranked on:** Sharpe, drawdown, turnover, worst window, and profit relative to a broad market benchmark. The benchmark matters because long-only strategies can profit just from a rising market.
 
 ### 2.2 Mutation
 
-Applied to children after crossover, never to the four elites or the random immigrant. Operators follow §5.2: change a threshold, swap a feature or operator, change a lookback, replace a subtree. Starting rate 0.30 per child, fixed within a run. A rate carried in the genome and evolved is a possible later experiment, not part of the first version.
+Applied to children after crossover, never to the four best or the random newcomer. Operators follow §5.2: change a threshold, swap a feature or operator, change a lookback, replace a subtree. Starting rate 0.30 per child, fixed within a run. A rate carried in the genome and evolved is a possible later experiment, not part of the first version.
 
 ## 3. Phases
 

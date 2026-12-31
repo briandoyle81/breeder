@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..genome.grammar import FUNDAMENTAL_FEATURES
 from .calendar import settlement_lag, us_sessions
 from .features import average_dollar_volume, compute_features
-from .market import MICRO, Market
+from .market import MICRO, Market, one_slot_each
 
 
 def make_market(
@@ -20,8 +21,12 @@ def make_market(
     signal: float = 0.0,
     market_drift: float = 0.05,
     messy: bool = True,
+    fundamental_signal: float = 0.0,
 ) -> Market:
-    """`signal` is the annualized standard deviation of the hidden drift (0.5 is strong)."""
+    """`signal` is the annualized standard deviation of the hidden drift (0.5 is strong).
+
+    `fundamental_signal` adds a second hidden drift that only `rank_roa` and `roa` reveal.
+    """
     rng = np.random.default_rng(seed)
     dates = us_sessions("1997-01-02", "2026-12-24")[:sessions]
     if len(dates) < sessions:
@@ -29,6 +34,10 @@ def make_market(
     n = instruments
     persistence = np.exp(-1 / 120)
     drift = rng.normal(0, 1, n)
+    side = np.random.default_rng([seed, 1])  # its own stream, so prices do not depend on it
+    quality = side.normal(0, 1, n)
+    reports = np.empty((sessions, len(FUNDAMENTAL_FEATURES), n), np.float32)
+    names = [f.name for f in FUNDAMENTAL_FEATURES]
     vol = rng.uniform(0.2, 0.5, n) / np.sqrt(252)
     beta = rng.uniform(0.6, 1.4, n)
     level = np.exp(rng.normal(3.5, 0.7, n))
@@ -52,7 +61,15 @@ def make_market(
     for t in range(sessions):
         drift = persistence * drift + np.sqrt(1 - persistence**2) * rng.normal(0, 1, n)
         common = rng.normal(market_drift / 252, 0.15 / np.sqrt(252))
-        move = beta * common + signal * drift / 252 + rng.normal(0, 1, n) * vol - vol**2 / 2
+        if t % 63 == 0:
+            quality = 0.8 * quality + 0.6 * side.normal(0, 1, n)
+            report = side.random((len(names), n))
+            report[side.random(report.shape) < 0.05] = np.nan
+            report[names.index("roa")] = quality / 10
+            report[names.index("rank_roa")] = quality.argsort().argsort() / max(1, n - 1)
+        reports[t] = report
+        edge = (signal * drift + fundamental_signal * quality) / 252
+        move = beta * common + edge + rng.normal(0, 1, n) * vol - vol**2 / 2
         gap = rng.uniform(0.0, 0.6, n)
         start = level * np.exp(move * gap)
         level = level * np.exp(move)
@@ -84,6 +101,7 @@ def make_market(
             delist_value[i] = int(close[bars[-1], i] * factor)
     adv = average_dollar_volume(close, volume)
     eligible = valid & (adv > 0)
+    technical = compute_features(close, valid, eligible, volume, num, den, dividend)
     market = Market(
         dates=dates,
         ids=np.array([f"S{i:04d}" for i in range(n)]),
@@ -98,8 +116,10 @@ def make_market(
         delist_session=delist_session,
         delist_value=delist_value,
         settle_lag=settlement_lag(dates),
-        features=compute_features(close, valid, eligible, volume, num, den, dividend),
-        snapshot_id=f"synthetic-{seed}-{sessions}-{n}-{signal}-{market_drift}-{messy}",
+        features=np.concatenate([technical, np.where(valid[:, None], reports, np.nan)], axis=1),
+        slot=one_slot_each(sessions, n),
+        snapshot_id=f"synthetic-{seed}-{sessions}-{n}-{signal}-{market_drift}-{messy}-"
+        f"{fundamental_signal}",
     )
     market.check()
     return market

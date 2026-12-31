@@ -19,7 +19,7 @@ from numpy.typing import NDArray
 
 from ..sim.calendar import settlement_lag, us_sessions
 from ..sim.features import average_dollar_volume, compute_features
-from ..sim.market import MICRO, Market, MarketError
+from ..sim.market import MICRO, Market, MarketError, one_slot_each
 
 COMMON = (
     "Domestic Common Stock",
@@ -237,6 +237,7 @@ def ingest(source: Path, rules: IngestRules) -> tuple[Market, dict[str, Any]]:
         delist_value=delist_value,
         settle_lag=settlement_lag(dates),
         features=features,
+        slot=one_slot_each(len(dates), n),
     )
     market.check()
     audit |= {

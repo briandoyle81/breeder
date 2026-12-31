@@ -6,6 +6,8 @@ generations = 30
 islands = 4
 mutation_probability = 0.30
 migration_every = 10
+parents_survive = true
+redraw_panel = false          # true: new random runs every generation
 panel_seed = 1                # keep equal across runs you intend to compare
 market = "data/dev-2023"
 

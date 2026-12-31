@@ -12,6 +12,8 @@ from typing import Any
 from ..sim.config import SimConfig
 from .fitness import Eligibility, PanelRules
 
+CHILDREN = 20  # ten pairs of parents, two children each
+POPULATION = 25  # when parents survive: 4 elites, 1 immigrant and the children
 ARMS = ("profit", "profit_no_mutation", "random")
 
 
@@ -23,7 +25,10 @@ class Experiment:
     islands: int
     mutation_probability: float
     migration_every: int  # generations; 0 disables migration
+    parents_survive: bool  # False: the next generation is the 20 children and nothing else
+    redraw_panel: bool  # True: new random runs every generation, the same for every genome in it
     panel_seed: int  # shared by runs that are to be compared
+    options: bool  # may strategies sell covered calls and cash-secured puts?
     market: str  # snapshot directory
     panel: PanelRules
     eligibility: Eligibility
@@ -40,6 +45,10 @@ class Experiment:
     @property
     def mutation(self) -> float:
         return 0.0 if self.arm == "profit_no_mutation" else self.mutation_probability
+
+    @property
+    def population(self) -> int:
+        return POPULATION if self.parents_survive else CHILDREN
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)

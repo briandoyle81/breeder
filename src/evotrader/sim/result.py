@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
@@ -15,12 +15,20 @@ class SimResult:
     fills: NDArray[np.int64]  # rows of (session, instrument, signed shares, price)
     fees: int
     missing_exits: int  # times a held position's exit rule could not be evaluated
+    tax: int = 0  # already taken from the last equity value
+    # Rows of (session, instrument, 0 call or 1 put, shares: negative when sold, strike, price).
+    # An option that expires is closed at what it was then worth, often zero.
+    option_fills: NDArray[np.int64] = field(default_factory=lambda: np.empty((0, 6), np.int64))
 
     @property
     def fingerprint(self) -> str:
         """Identifies trading behavior: what was bought or sold and when, ignoring size."""
         what = np.column_stack([self.fills[:, 0], self.fills[:, 1], np.sign(self.fills[:, 2])])
-        return hashlib.sha256(what.astype("<i8").tobytes()).hexdigest()
+        body = what.astype("<i8").tobytes()
+        if len(self.option_fills):  # quantities differ only in size; the strike is a decision
+            o = self.option_fills
+            body += np.column_stack([o[:, :3], np.sign(o[:, 3]), o[:, 4]]).astype("<i8").tobytes()
+        return hashlib.sha256(body).hexdigest()
 
 
 @dataclass(frozen=True)

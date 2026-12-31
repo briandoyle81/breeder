@@ -4,7 +4,7 @@ import random
 import numpy as np
 import pytest
 
-from evotrader.genome.grammar import Genome
+from evotrader.genome.grammar import FEATURE_INDEX, MARKET_FEATURES, Genome
 from evotrader.genome.operators import crossover, random_genome
 from evotrader.sim.calendar import settlement_lag, us_sessions
 from evotrader.sim.config import SimConfig
@@ -22,7 +22,8 @@ NO = ("lt", ("const", "U", 1.0), ("const", "U", 0.0))
 
 
 def hold_all(period=1, holdings=3, weight=0.2, entry=YES, exit=NO):
-    return Genome(entry, exit, ("const", "R", 0.0), ("const", "U", weight), period, holdings)
+    flat_rank, size = ("const", "R", 0.0), ("const", "U", weight)
+    return Genome(entry, exit, flat_rank, flat_rank, size, size, period, holdings, 0, 0)
 
 
 def test_tdd_accounting_example():
@@ -76,7 +77,8 @@ def both(genome, m, start, stop, cfg):
     a, b = simulate(genome, m, start, stop, cfg), simulate_reference(genome, m, start, stop, cfg)
     assert np.array_equal(a.equity, b.equity)
     assert np.array_equal(a.fills, b.fills)
-    assert (a.fees, a.missing_exits) == (b.fees, b.missing_exits)
+    assert np.array_equal(a.option_fills, b.option_fills)
+    assert (a.fees, a.missing_exits, a.tax) == (b.fees, b.missing_exits, b.tax)
     return a
 
 
@@ -101,6 +103,106 @@ def test_sale_proceeds_wait_for_settlement():
     r = both(hold_all(entry=up, weight=1.0), m, 0, 14, cfg)
     assert r.fills[:, :3].tolist() == [[1, 0, 10_000], [5, 0, -10_000], [9, 1, 10_000]]
     # Sold at open 5, settles on 8 (T+3), so the buy is decided at close 8 and fills at open 9.
+
+
+def test_weight_genes_blend_the_two_kinds_of_signal():
+    m = flat(n=4)
+    feats = np.full_like(m.features, np.nan)
+    feats[:, FEATURE_INDEX["ret_1"]] = [4.0, 3.0, 2.0, 1.0]  # places 3 2 1 0
+    feats[:, FEATURE_INDEX["roa"]] = [0.1, 0.4, 0.2, 0.3]  # places 0 3 1 2
+    m = dataclasses.replace(m, features=feats)
+
+    def picks(weight, m=m):
+        g = dataclasses.replace(
+            hold_all(period=63, holdings=1),
+            rank_technical=("feat", "ret_1"),
+            rank_fundamental=("feat", "roa"),
+            rank_weight=weight,
+        )
+        return both(g, m, 0, 12, FREE).fills[:, 1].tolist()
+
+    assert (picks(0), picks(30), picks(100)) == ([0], [1], [1])
+    assert picks(20) == [0]  # 0.8*3 + 0 = 2.4 beats 0.8*2 + 0.2*3 = 2.2
+    feats[:, FEATURE_INDEX["roa"], :2] = np.nan
+    assert picks(0) == [0]  # a formula with no say cannot exclude a stock
+    assert picks(60) == [3]  # without roa a stock cannot be judged, so only 2 and 3 are left
+
+
+def test_empty_places_are_filled_daily_without_selling_the_rest():
+    # Two places. A leaves at session 4; C, not B, is replaced, though all re-picks are "never".
+    m = flat(sessions=20, n=4)
+    feats = np.full_like(m.features, np.nan)
+    feats[:, FEATURE_INDEX["ret_1"]] = [0.4, 0.3, 0.2, 0.1]
+    feats[4:, FEATURE_INDEX["ret_1"], 0] = -0.1
+    feats[2:, FEATURE_INDEX["ret_1"], 3] = 0.5  # now ranks first, but every place is taken
+    m = dataclasses.replace(m, features=feats)
+    up = ("gt", ("feat", "ret_1"), ("const", "R", 0.0))
+    down = ("lt", ("feat", "ret_1"), ("const", "R", 0.0))
+    g = dataclasses.replace(
+        hold_all(period=0, holdings=2, weight=1.0, entry=up, exit=down),
+        rank_technical=("feat", "ret_1"),
+    )
+    cfg = dataclasses.replace(FREE, max_weight_bp=5_000)
+    fills = both(g, m, 1, 20, cfg).fills[:, :3].tolist()
+    # The sale at open 5 settles on session 8, so D is bought at open 9. B is never touched.
+    assert fills == [[2, 0, 5_000], [2, 1, 5_000], [5, 0, -5_000], [9, 3, 5_000]]
+
+
+def test_taxes_by_hand():
+    m = flat(sessions=20)
+    m.open[5:, 0] = m.close[5:, 0] = 15 * USD  # A gains $5 a share and is sold
+    m.open[5:, 1] = m.close[5:, 1] = 12 * USD  # B gains $2 and is kept
+    m.dividend[3, 1] = USD
+    feats = np.full_like(m.features, 0.0)
+    feats[:, FEATURE_INDEX["ret_1"], 0] = np.where(np.arange(20) < 6, 1.0, -1.0)
+    feats[:, FEATURE_INDEX["ret_1"], 1] = 1.0
+    m = dataclasses.replace(m, features=feats)
+    up = ("gt", ("feat", "ret_1"), ("const", "R", 0.0))
+    g = hold_all(period=0, holdings=2, weight=1.0, entry=up, exit=("not", up))
+    cfg = dataclasses.replace(FREE, max_weight_bp=1_000, tax_short_bp=2_400, tax_long_bp=1_500)
+    r = both(g, m, 0, 20, cfg)
+    # 1,000 shares each: $5,000 taken early, $2,000 still open and $1,000 of dividends.
+    assert r.tax == (5_000 * 0.24 + 3_000 * 0.15) * USD
+    assert r.equity[-1] == 108_000 * USD - r.tax and r.equity[-2] == 108_000 * USD
+
+
+def test_wash_sales_move_the_loss_into_the_new_shares():
+    book = Ledger(100_000 * USD, today=100)
+    book.buy(0, 100, 10 * USD, 0)
+    book.today = 200
+    book.sell(0, 100, 7 * USD, 0, 1)  # $300 lost
+    assert book.short_gain == -300 * USD
+    book.today = 230
+    book.buy(0, 40, 8 * USD, 0)  # day 30: 40 of the 100 shares are replaced
+    assert (book.short_gain, book.positions[0].deferred) == (-180 * USD, 120 * USD)
+    book.today = 231
+    book.buy(0, 60, 8 * USD, 0)  # day 31: too late to matter
+    assert book.short_gain == -180 * USD
+    book.today = 300
+    book.sell(0, 100, 9 * USD, 0, 1)  # $100 gained, less the $120 moved here
+    assert book.short_gain == (-180 + 100 - 120) * USD and not book.positions
+
+    book = Ledger(100_000 * USD, today=100)
+    book.buy(0, 100, 10 * USD, 0)
+    book.today = 190
+    book.buy(0, 50, 10 * USD, 0)  # bought before the sale, and still held after it
+    book.today = 200
+    book.sell(0, 100, 7 * USD, 0, 1)
+    assert (book.short_gain, book.positions[0].deferred) == (-150 * USD, 150 * USD)
+    assert book.tax(10_000, 10_000) == -450 * USD  # nothing is lost, only moved
+
+
+def test_relative_sizes_survive_the_cap():
+    m = flat(n=2)
+    feats = m.features.copy()
+    feats[:, FEATURE_INDEX["rank_roa"]] = [0.9, 0.3]
+    m = dataclasses.replace(m, features=feats)
+    cfg = dataclasses.replace(FREE, max_weight_bp=8_000)
+    g = dataclasses.replace(
+        hold_all(period=63, weight=0.9), size_fundamental=("feat", "rank_roa"), size_weight=100
+    )
+    bought = both(g, m, 0, 12, cfg).fills[:, 2]
+    assert bought[0] / bought[1] == pytest.approx(3, abs=0.01)
 
 
 def test_dividend_split_and_delisting_conserve_value():
@@ -134,8 +236,14 @@ def test_fast_matches_reference_on_messy_markets():
             participation_bp=rng.choice([1, 100]),
             max_gross_bp=rng.choice([5_000, 10_000]),
             drift_band_pct=rng.choice([0, 20]),
+            max_weight_bp=rng.choice([200, 2_000]),
+            tax_short_bp=2_400,
+            tax_long_bp=1_500,
         )
         for g in pool:
+            g = dataclasses.replace(
+                g, max_holdings=rng.choice([1, 3, 5, 10, 20, 1000])
+            )  # often binds
             start = rng.randrange(260)
             fills += len(both(g, m, start, rng.randrange(start + 2, 421), cfg).fills)
     assert fills > 20_000
@@ -160,10 +268,15 @@ def test_future_data_cannot_change_past_decisions():
     eligible[cut:] = rng.random(eligible[cut:].shape) < 0.5
     num, dividend = m.split_num.copy(), scramble(m.dividend, 0, USD)
     num[cut:][rng.random(num[cut:].shape) < 0.02] = 2
+    company = m.features[:, len(MARKET_FEATURES) :]
+    changed = company.copy()
+    changed[cut:] = rng.random(changed[cut:].shape)
     before = compute_features(
         m.close, m.valid, m.eligible, volume, m.split_num, m.split_den, m.dividend
     )
     after = compute_features(close, valid, eligible, volume, num, m.split_den, dividend)
+    before = np.concatenate([before, company], axis=1)
+    after = np.concatenate([after, changed], axis=1)
     assert np.array_equal(before[:cut], after[:cut], equal_nan=True)
     assert not np.array_equal(before[cut:], after[cut:], equal_nan=True)
 
@@ -178,19 +291,28 @@ def test_future_data_cannot_change_past_decisions():
     b = dataclasses.replace(b, delist_session=a.delist_session)
     traded = 0
     for s in range(40):
-        g = random_genome(random.Random(s))
+        g = random_genome(random.Random(s), options=True)
         x, y = (simulate(g, k, 260, 400, SimConfig()) for k in (a, b))
         assert np.array_equal(x.equity[: cut - 260], y.equity[: cut - 260])
         assert np.array_equal(x.fills[x.fills[:, 0] < cut], y.fills[y.fills[:, 0] < cut])
+        x_opt, y_opt = (r.option_fills[r.option_fills[:, 0] < cut] for r in (x, y))
+        # On the last session before the cut, what an expired option was worth is still past data.
+        assert np.array_equal(x_opt, y_opt)
         traded += len(x.fills)
     assert traded > 100
 
 
-def test_rebalance_phase_does_not_depend_on_window_start():
+def test_full_repicks_do_not_depend_on_window_start():
     m = flat(sessions=60)
     for start in (0, 7, 13):
-        first = both(hold_all(period=10), m, start, 60, FREE).fills[0, 0]
-        assert (first - 1) % 10 == 0
+        feats = np.zeros_like(m.features)
+        feats[:, FEATURE_INDEX["ret_1"], 0] = 0.5
+        feats[start + 1 :, FEATURE_INDEX["ret_1"], 1] = 1.0  # B overtakes A after A is bought
+        g = dataclasses.replace(hold_all(period=10, holdings=1), rank_technical=("feat", "ret_1"))
+        fills = both(g, dataclasses.replace(m, features=feats), start, 60, FREE).fills
+        sold = fills[fills[:, 2] < 0]
+        assert fills[0, 0] == start + 1 and len(sold) == 1  # buying does not wait
+        assert (sold[0, 0] - 1) % 10 == 0
 
 
 def test_metrics_by_hand():

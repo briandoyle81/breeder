@@ -158,7 +158,17 @@ class Store:
         return None if row is None else (int(row[0]), json.loads(row[1]))
 
     def champion(self, run_id: str) -> tuple[str, Evaluation] | None:
-        """The most profitable eligible genome this run has evaluated."""
+        """The best eligible genome: of the whole run, or of the last generation if each generation
+        had its own runs, because scores are only comparable on the same runs."""
+        saved = self.checkpoint(run_id)
+        if saved is not None and self.experiment(run_id)["config"].get("redraw_panel"):
+            top = min(
+                (b for island in saved[1]["best"] for b in island),
+                key=lambda b: (-b[0], b[1]),
+                default=None,
+            )
+            last = top and self.evaluation(top[1], saved[1]["context"])
+            return (str(top[1]), last) if top and last else None
         row = self.db.execute(
             "SELECT e.genome_id, x.context FROM experiment x JOIN slot s ON s.run_id = x.run_id "
             "JOIN evaluation e ON e.genome_id = s.genome_id AND e.context = x.context "

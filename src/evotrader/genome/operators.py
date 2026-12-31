@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 
 from .grammar import (
     FEATURE_BY_NAME,
     FEATURES,
     HOLDINGS,
+    OPTION_GENES,
+    OPTION_RULES,
     REBALANCE_PERIODS,
+    ROLE_SOURCES,
     ROLE_TYPES,
     ROLES,
     SIGNATURES,
+    WEIGHTS,
+    Feature,
     Genome,
     GenomeError,
+    OptionGenes,
     Tree,
     children,
     const,
@@ -27,40 +34,66 @@ _PRODUCERS: dict[str, list[tuple[str, tuple[str, ...]]]] = {"B": [], "R": [], "U
 for _op, _sigs in SIGNATURES.items():
     for _args, _out in _sigs.items():
         _PRODUCERS[_out].append((_op, _args))
-_FEATURES_OF = {t: [f for f in FEATURES if f.type == t] for t in ("R", "U")}
+_FEATURES_OF = {
+    (s, t): [f for f in FEATURES if f.source == s and f.type == t]
+    for s in ("technical", "fundamental")
+    for t in ("R", "U")
+}
+_PARAMS: dict[str, Callable[[], tuple[int, ...]]] = {
+    "rebalance_period": lambda: REBALANCE_PERIODS,
+    "max_holdings": lambda: HOLDINGS,
+    "rank_weight": lambda: WEIGHTS,
+    "size_weight": lambda: WEIGHTS,
+}
+Sources = tuple[str, ...]
 
 
-def _terminal(kind: str, rng: random.Random) -> Tree:
+def _feature(kind: str, sources: Sources, rng: random.Random) -> Feature:
+    """Each kind of signal is equally likely, however many signals it has."""
+    return rng.choice(_FEATURES_OF[rng.choice(sources), kind])
+
+
+def _terminal(kind: str, sources: Sources, rng: random.Random) -> Tree:
     if rng.random() < 0.75:
-        return ("feat", rng.choice(_FEATURES_OF[kind]).name)
+        return ("feat", _feature(kind, sources, rng).name)
     low, high = (-0.5, 0.5) if kind == "R" else (0.0, 1.0)
     return const(kind, rng.uniform(low, high))
 
 
-def _comparison(rng: random.Random) -> Tree:
-    feature = rng.choice(_FEATURES_OF[rng.choice("RU")])
+def _comparison(sources: Sources, rng: random.Random) -> Tree:
+    feature = _feature(rng.choice("RU"), sources, rng)
     threshold = const(feature.type, rng.uniform(feature.low, feature.high))
     return (rng.choice(("gt", "lt")), ("feat", feature.name), threshold)
 
 
-def random_tree(kind: str, max_depth: int, rng: random.Random) -> Tree:
+def random_tree(kind: str, max_depth: int, sources: Sources, rng: random.Random) -> Tree:
     if kind == "B":
         if max_depth <= 2 or rng.random() < 0.5:
-            return _comparison(rng)
+            return _comparison(sources, rng)
     elif max_depth <= 1 or rng.random() < 0.35:
-        return _terminal(kind, rng)
+        return _terminal(kind, sources, rng)
     # A boolean argument needs two levels, so skip such operators when there is no room.
     options = [p for p in _PRODUCERS[kind] if max_depth > 2 or "B" not in p[1]]
     op, args = rng.choice(options)
-    return (op, *(random_tree(a, max_depth - 1, rng) for a in args))
+    return (op, *(random_tree(a, max_depth - 1, sources, rng) for a in args))
 
 
-def random_genome(rng: random.Random) -> Genome:
+def random_options(rng: random.Random) -> OptionGenes:
+    both = ("technical", "fundamental")
+    rules = {name: random_tree("B", rng.randint(2, 4), both, rng) for name in OPTION_RULES}
+    return OptionGenes(**rules, **{k: rng.choice(v) for k, v in OPTION_GENES.items()})  # type: ignore[arg-type]
+
+
+def random_genome(rng: random.Random, options: bool = False) -> Genome:
+    """With `options`, half of all random genomes trade options too."""
     while True:
-        trees = {r: random_tree(ROLE_TYPES[r], rng.randint(2, 5), rng) for r in ROLES}
-        period, holdings = rng.choice(REBALANCE_PERIODS), rng.choice(HOLDINGS)
+        trees = {
+            r: random_tree(ROLE_TYPES[r], rng.randint(2, 5), ROLE_SOURCES[r], rng) for r in ROLES
+        }
+        params = {name: rng.choice(options()) for name, options in _PARAMS.items()}
+        extra = random_options(rng) if options and rng.random() < 0.5 else None
         try:
-            return Genome(**trees, rebalance_period=period, max_holdings=holdings)
+            return Genome(**trees, **params, options=extra)  # type: ignore[arg-type]
         except GenomeError:  # only possible for an oversized tree
             continue
 
@@ -90,8 +123,27 @@ def _swap_subtrees(a: Tree, b: Tree, rng: random.Random) -> tuple[Tree, Tree]:
 
 def _with(genome: Genome, **changes: object) -> Genome:
     fields: dict[str, object] = {r: genome.tree(r) for r in ROLES}
-    fields |= {"rebalance_period": genome.rebalance_period, "max_holdings": genome.max_holdings}
+    fields |= {name: getattr(genome, name) for name in _PARAMS}
+    fields["options"] = genome.options
     return Genome(**(fields | changes))  # type: ignore[arg-type]
+
+
+def _cross_options(
+    a: OptionGenes | None, b: OptionGenes | None, rng: random.Random
+) -> tuple[OptionGenes | None, OptionGenes | None]:
+    if a is None or b is None:
+        return (b, a) if (a or b) and rng.random() < 0.5 else (a, b)
+    left: dict[str, object] = {}
+    right: dict[str, object] = {}
+    for name in (*OPTION_RULES, *OPTION_GENES):
+        x, y = getattr(a, name), getattr(b, name)
+        action = rng.randrange(3 if name in OPTION_RULES else 2)
+        if action == 1:
+            x, y = y, x
+        elif action == 2:
+            x, y = _swap_subtrees(x, y, rng)
+        left[name], right[name] = x, y
+    return OptionGenes(**left), OptionGenes(**right)  # type: ignore[arg-type]
 
 
 def crossover(
@@ -114,10 +166,11 @@ def crossover(
             elif action == 2:
                 x, y = _swap_subtrees(x, y, rng)
             left[role], right[role] = x, y
-        for name in ("rebalance_period", "max_holdings"):
+        for name in _PARAMS:
             x, y = getattr(a, name), getattr(b, name)
             left[name], right[name] = (y, x) if rng.random() < 0.5 else (x, y)
         try:
+            left["options"], right["options"] = _cross_options(a.options, b.options, rng)
             pair = (Genome(**left), Genome(**right))  # type: ignore[arg-type]
         except GenomeError:
             continue
@@ -127,12 +180,30 @@ def crossover(
     return best
 
 
-def _mutate_once(genome: Genome, rng: random.Random) -> tuple[Genome, str]:
+def _mutate_options(old: OptionGenes | None, rng: random.Random) -> OptionGenes | None:
+    if old is None:
+        return random_options(rng)
+    if rng.random() < 0.1:
+        return None
+    if rng.random() < 0.3:
+        name = rng.choice(OPTION_RULES)
+        path, node = rng.choice(list(walk(getattr(old, name))))
+        both = ("technical", "fundamental")
+        new = random_tree(tree_type(node), rng.randint(2, 4), both, rng)
+        changed: object = replace_at(getattr(old, name), path, new)
+    else:
+        name = rng.choice(list(OPTION_GENES))
+        changed = rng.choice(OPTION_GENES[name])
+    return replace(old, **{name: changed})  # type: ignore[arg-type]
+
+
+def _mutate_once(genome: Genome, rng: random.Random, options: bool) -> tuple[Genome, str]:
+    if options and rng.random() < 0.25:
+        return _with(genome, options=_mutate_options(genome.options, rng)), "options"
     kind = rng.choice(("subtree", "operator", "feature", "lookback", "threshold", "hoist", "param"))
     if kind == "param":
-        if rng.random() < 0.5:
-            return _with(genome, rebalance_period=rng.choice(REBALANCE_PERIODS)), kind
-        return _with(genome, max_holdings=rng.choice(HOLDINGS)), kind
+        name = rng.choice(list(_PARAMS))
+        return _with(genome, **{name: rng.choice(_PARAMS[name]())}), kind
     role = rng.choice(ROLES)
     tree = genome.tree(role)
     nodes = list(walk(tree))
@@ -148,11 +219,11 @@ def _mutate_once(genome: Genome, rng: random.Random) -> tuple[Genome, str]:
     out = tree_type(node)
     new = node
     if kind == "subtree":
-        new = random_tree(out, rng.randint(2, 4), rng)
+        new = random_tree(out, rng.randint(2, 4), ROLE_SOURCES[role], rng)
     elif kind == "threshold":
         new = const(out, node[2] + rng.gauss(0.0, max(0.02, abs(node[2]) * 0.25)))
     elif kind == "feature":
-        new = ("feat", rng.choice(_FEATURES_OF[out]).name)
+        new = ("feat", _feature(out, ROLE_SOURCES[role], rng).name)
     elif kind == "lookback":
         family = FEATURE_BY_NAME[node[1]].family
         new = ("feat", rng.choice([f for f in FEATURES if f.family == family]).name)
@@ -165,11 +236,13 @@ def _mutate_once(genome: Genome, rng: random.Random) -> tuple[Genome, str]:
     return _with(genome, **{role: replace_at(tree, path, new)}), kind
 
 
-def mutate(genome: Genome, rng: random.Random, attempts: int = 20) -> tuple[Genome, str]:
+def mutate(
+    genome: Genome, rng: random.Random, attempts: int = 20, options: bool = False
+) -> tuple[Genome, str]:
     """Return a changed genome and the operator used, or the original and "failed"."""
     for _ in range(attempts):
         try:
-            changed, kind = _mutate_once(genome, rng)
+            changed, kind = _mutate_once(genome, rng, options)
         except GenomeError:
             continue
         if changed.id != genome.id:

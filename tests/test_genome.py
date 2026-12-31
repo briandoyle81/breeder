@@ -63,9 +63,12 @@ def test_every_operator_and_feature_is_reachable():
     [
         {"entry": {"op": "eval", "args": [{"const": 1.0, "type": "R"}]}},
         {"entry": {"feature": "__class__"}},
-        {"rank": {"const": 0.1, "type": "U"}},  # wrong type for the role
-        {"rank": {"const": 1e300, "type": "R"}},
-        {"rank": {"const": True, "type": "R"}},
+        {"rank_technical": {"const": 0.1, "type": "U"}},  # wrong type for the role
+        {"rank_technical": {"const": 1e300, "type": "R"}},
+        {"rank_technical": {"const": True, "type": "R"}},
+        {"rank_technical": {"feature": "roa"}},  # the wrong kind of signal
+        {"rank_fundamental": {"feature": "mom_20"}},
+        {"rank_fundamental_weight": 55},
         {"rebalance_period_sessions": 7},
         {"rebalance_period_sessions": True},
         {"schema_version": 2},
@@ -85,7 +88,7 @@ def test_deep_and_nan_json_is_rejected():
         node = {"op": "neg", "args": [node]}
     for bad in (node, {"const": float("nan"), "type": "R"}):
         with pytest.raises(GenomeError):
-            Genome.from_json(json.dumps(body | {"rank": bad}))
+            Genome.from_json(json.dumps(body | {"rank_technical": bad}))
     with pytest.raises(GenomeError):
         Genome.from_json("[" * 30_000)
 
@@ -116,7 +119,18 @@ def test_vm_matches_interpreter_exactly():
         p = compile_genome(g)
         state = values[N_MARKET:].astype(np.float64)
         for r, role in enumerate(ROLES):
-            run(p.op[r], p.arg[r], p.val[r], p.length[r], values[:N_MARKET], state, idx, n, stack)
+            run(
+                p.op[r],
+                p.arg[r],
+                p.val[r],
+                p.length[r],
+                values[:N_MARKET],
+                idx,
+                state,
+                idx,
+                n,
+                stack,
+            )
             for j in range(n):
 
                 def look(name, j=j, values=values):

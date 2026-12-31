@@ -14,17 +14,18 @@ from numpy.typing import NDArray
 from .grammar import (
     DIV_EPSILON,
     FEATURE_INDEX,
-    MARKET_FEATURES,
     MAX_DEPTH,
     MAX_NODES,
+    OPTION_RULES,
     ROLES,
     SIGNATURES,
+    SNAPSHOT_FEATURES,
     VALUE_LIMIT,
     Genome,
     Tree,
 )
 
-N_MARKET = len(MARKET_FEATURES)
+N_MARKET = len(SNAPSHOT_FEATURES)
 STACK = 2 * MAX_DEPTH
 FEAT, CONST = 0, 1
 OPCODES = {op: i + 2 for i, op in enumerate(SIGNATURES)}
@@ -40,10 +41,11 @@ class Program(NamedTuple):
 
 
 def compile_genome(genome: Genome) -> Program:
-    op = np.zeros((4, MAX_NODES), np.int64)
-    arg = np.zeros((4, MAX_NODES), np.int64)
-    val = np.zeros((4, MAX_NODES), np.float64)
-    length = np.zeros(4, np.int64)
+    rows = len(ROLES) + len(OPTION_RULES)
+    op = np.zeros((rows, MAX_NODES), np.int64)
+    arg = np.zeros((rows, MAX_NODES), np.int64)
+    val = np.zeros((rows, MAX_NODES), np.float64)
+    length = np.zeros(rows, np.int64)
 
     def emit(r: int, tree: Tree) -> None:
         if tree[0] == "feat":
@@ -60,12 +62,24 @@ def compile_genome(genome: Genome) -> Program:
 
     for r, role in enumerate(ROLES):
         emit(r, genome.tree(role))
+    if genome.options:
+        for k, name in enumerate(OPTION_RULES):
+            emit(len(ROLES) + k, getattr(genome.options, name))
     return Program(op, arg, val, length)
 
 
 @njit(cache=True)
 def run(
-    op: Any, arg: Any, val: Any, length: int, feats: Any, state: Any, idx: Any, n: int, st: Any
+    op: Any,
+    arg: Any,
+    val: Any,
+    length: int,
+    feats: Any,
+    slot: Any,
+    state: Any,
+    idx: Any,
+    n: int,
+    st: Any,
 ) -> None:
     """Evaluate one tree for instruments idx[:n]; the result is left in st[0, :n]."""
     sp = 0
@@ -75,7 +89,7 @@ def run(
             f = arg[k]
             if f < N_MARKET:
                 for j in range(n):
-                    st[sp, j] = feats[f, idx[j]]
+                    st[sp, j] = feats[f, slot[idx[j]]]
             else:
                 for j in range(n):
                     st[sp, j] = state[f - N_MARKET, idx[j]]
